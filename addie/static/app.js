@@ -85,6 +85,7 @@ $("auth-form").addEventListener("submit", async (e) => {
 });
 
 $("lock-btn").addEventListener("click", async () => {
+  stopAnalysisPolling();
   await api("/api/lock", { method: "POST" }).catch(() => {});
   token = null;
   showAuth();
@@ -100,8 +101,9 @@ function showTab(name) {
   currentTab = name;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("hidden", t.id !== `tab-${name}`));
+  if (name !== "analysis") stopAnalysisPolling();
   const loaders = { dashboard: loadDashboard, transactions: loadTransactions, budget: loadBudget,
-    goals: loadGoals, import: loadImport, settings: loadSettings };
+    goals: loadGoals, analysis: loadAnalysis, import: loadImport, settings: loadSettings };
   loaders[name]().catch((err) => console.error(err));
 }
 
@@ -266,6 +268,157 @@ $("goal-form").addEventListener("submit", async (e) => {
     target_date: fd.get("target_date") || null } });
   e.target.reset();
   loadGoals();
+});
+
+// ---------- stock analysis ----------
+
+const RATING_LABEL = { BUY: "קנייה", OVERWEIGHT: "משקל יתר", HOLD: "החזקה", UNDERWEIGHT: "משקל חסר", SELL: "מכירה" };
+const REPORT_LABEL = {
+  final_trade_decision: "ההחלטה הסופית", market_report: "ניתוח טכני", sentiment_report: "סנטימנט",
+  news_report: "חדשות", fundamentals_report: "דוחות כספיים", bull_case: "הטיעונים בעד (שוורים)",
+  bear_case: "הטיעונים נגד (דובים)", investment_plan: "הכרעת הוויכוח", trader_investment_plan: "תוכנית המסחר",
+  risk_debate: "דיון צוות הסיכונים",
+};
+let analysisTimer = null;
+
+function ratingBadge(rating) {
+  return rating ? el("span", { class: `rating ${rating}` }, RATING_LABEL[rating] || rating) : el("span", { class: "muted" }, "—");
+}
+
+function stopAnalysisPolling() {
+  clearInterval(analysisTimer);
+  analysisTimer = null;
+}
+
+async function loadAnalysis() {
+  if (!$("an-date").value) $("an-date").value = new Date().toISOString().slice(0, 10);
+  $("an-date").max = new Date().toISOString().slice(0, 10);
+  renderAnalysisStatus(await api("/api/analysis/status"));
+  await loadAnalysisList();
+}
+
+function renderAnalysisStatus(st) {
+  $("an-missing").classList.toggle("hidden", st.available);
+  $("an-key-status").textContent = st.has_key
+    ? (st.key_source === "env" ? "נמצא מפתח במשתנה הסביבה ANTHROPIC_API_KEY." : `מפתח שמור (${st.key_hint}).`)
+    : "עוד לא נשמר מפתח.";
+  $("an-key-status").className = st.has_key ? "small pos" : "small muted";
+  $("an-key-delete").classList.toggle("hidden", st.key_source !== "app");
+  $("an-go").disabled = !st.available || !st.has_key || !!st.running;
+
+  const run = st.running;
+  $("an-running").classList.toggle("hidden", !run);
+  if (run) {
+    $("an-running-title").textContent = `מנתח את ${run.ticker} (נכון ל-${run.trade_date.split("-").reverse().join("/")})`;
+    const next = run.stages.findIndex((x) => !x.done);
+    $("an-stages").replaceChildren(...run.stages.map((x, i) =>
+      el("li", { class: x.done ? "done" : i === next ? "next" : "todo" }, x.label)));
+    if (!analysisTimer) analysisTimer = setInterval(pollAnalysis, 5000);
+  } else if (analysisTimer) {
+    stopAnalysisPolling();
+  }
+}
+
+async function pollAnalysis() {
+  try {
+    const st = await api("/api/analysis/progress");
+    const wasRunning = !$("an-running").classList.contains("hidden");
+    renderAnalysisStatus(st);
+    if (wasRunning && !st.running) {
+      const rows = await loadAnalysisList();
+      if (rows.length) showAnalysis(rows[0].id);
+    }
+  } catch { stopAnalysisPolling(); }
+}
+
+async function loadAnalysisList() {
+  const rows = await api("/api/analysis");
+  $("an-empty").classList.toggle("hidden", rows.length > 0);
+  $("an-body").replaceChildren(...rows.map((r) => {
+    const status = r.status === "running" ? "רץ…" : r.status === "error" ? "נכשל" : "הושלם";
+    return el("tr", { class: r.status === "done" ? "clickable" : "", onclick: () => r.status === "done" && showAnalysis(r.id) },
+      el("td", { dir: "ltr" }, el("b", {}, r.ticker)),
+      el("td", { class: "nowrap" }, r.trade_date.split("-").reverse().join("/")),
+      el("td", {}, ratingBadge(r.rating)),
+      el("td", { class: r.status === "error" ? "neg small" : "small muted" }, status, r.error ? `: ${r.error}` : ""),
+      el("td", {}, el("button", { class: "link", onclick: async (e) => {
+        e.stopPropagation();
+        if (!confirm(`למחוק את הניתוח של ${r.ticker}?`)) return;
+        await api(`/api/analysis/${r.id}`, { method: "DELETE" }).catch((err) => alert(err.message));
+        $("an-detail").classList.add("hidden");
+        loadAnalysisList();
+      } }, "מחיקה")));
+  }));
+  return rows;
+}
+
+// Reports are Markdown from the model. Built with DOM nodes (never innerHTML): headings
+// become <h4>, pipe tables become <table>, ** markers are dropped, the rest stays text.
+function reportBody(text) {
+  const body = el("div", { class: "report-body", dir: "auto" });
+  const clean = (t) => t.replaceAll("**", "").trim();
+  let table = null;
+  let afterBlock = false;
+  for (const line of String(text).split("\n")) {
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const cells = line.trim().slice(1, -1).split("|").map(clean);
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue; // separator row
+      if (!table) { table = el("table", { class: "report-table" }); body.append(table); }
+      table.append(el("tr", {}, ...cells.map((c) => el(table.rows.length ? "td" : "th", {}, c))));
+      afterBlock = true;
+      continue;
+    }
+    table = null;
+    const h = line.match(/^#{1,6}\s+(.*)$/);
+    if (h) { body.append(el("h4", {}, clean(h[1]))); afterBlock = true; continue; }
+    if (afterBlock && !line.trim()) continue;
+    afterBlock = false;
+    body.append(line.replaceAll("**", "") + "\n");
+  }
+  return body;
+}
+
+async function showAnalysis(id) {
+  const a = await api(`/api/analysis/${id}`);
+  const box = $("an-detail");
+  box.replaceChildren(
+    el("div", { class: "goal-head" },
+      el("h3", {}, el("span", { dir: "ltr" }, a.ticker), ` · נכון ל-${a.trade_date.split("-").reverse().join("/")} · `, ratingBadge(a.rating)),
+      el("button", { class: "link", onclick: () => box.classList.add("hidden") }, "סגירה")),
+    ...Object.entries(REPORT_LABEL).filter(([k]) => a.reports && a.reports[k]).map(([k, label], i) =>
+      el("details", { class: "report", open: i === 0 }, el("summary", {}, label), reportBody(a.reports[k]))));
+  box.classList.remove("hidden");
+  box.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+$("an-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("an-error").textContent = "";
+  const ticker = $("an-ticker").value.trim().toUpperCase();
+  if (!confirm(`להתחיל ניתוח של ${ticker}?\nהניתוח לוקח כמה דקות ומחויב בחשבון ה-API שלך ב-Anthropic.`)) return;
+  try {
+    await api("/api/analysis", { method: "POST", json: { ticker, trade_date: $("an-date").value || null } });
+    $("an-ticker").value = "";
+    await loadAnalysis();
+  } catch (err) { $("an-error").textContent = err.message; }
+});
+
+$("an-key-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("an-error").textContent = "";
+  try {
+    await api("/api/analysis/key", { method: "PUT", json: { api_key: $("an-key").value.trim() } });
+    $("an-key").value = "";
+    renderAnalysisStatus(await api("/api/analysis/status"));
+  } catch (err) {
+    $("an-error").textContent = err.message === "שגיאה" ? "המפתח לא נראה תקין. הוא אמור להתחיל ב-sk-ant-" : err.message;
+  }
+});
+
+$("an-key-delete").addEventListener("click", async () => {
+  if (!confirm("למחוק את מפתח ה-API מהכספת?")) return;
+  await api("/api/analysis/key", { method: "DELETE" });
+  renderAnalysisStatus(await api("/api/analysis/status"));
 });
 
 // ---------- import ----------

@@ -33,6 +33,7 @@
         <button data-tab="transactions">תנועות</button>
         <button data-tab="budget">תקציב</button>
         <button data-tab="goals">חיסכון והשקעות</button>
+        <button data-tab="analysis">ניתוח מניות</button>
         <button data-tab="import">ייבוא</button>
         <button data-tab="settings">הגדרות</button>
       </nav>
@@ -99,6 +100,57 @@
             <button type="submit">הוספה</button>
           </form>
         </div>
+      </div>
+
+      <!-- Stock analysis -->
+      <div id="tab-analysis" class="tab hidden">
+        <div id="an-missing" class="card notice hidden">
+          <h3>צריך להתקין את TradingAgents</h3>
+          <p>בתיקיית הפרויקט, כשהסביבה הווירטואלית פעילה, הריצי:</p>
+          <p dir="ltr"><code>pip install -r requirements-analysis.txt</code></p>
+          <p>ואז סגרי את Addie והפעילי אותו מחדש.</p>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <h3>ניתוח מניה חדש</h3>
+            <p class="muted small">צוות של סוכני Claude מנתח את המניה: ניתוח טכני, חדשות, סנטימנט ודוחות כספיים, ויכוח בין שוורים לדובים, סוחר וצוות סיכונים. ניתוח לוקח כמה דקות.</p>
+            <form id="an-form" class="form-grid">
+              <label>סימול מניה<input id="an-ticker" required maxlength="15" placeholder="NVDA, AAPL, TEVA.TA" dir="ltr" autocomplete="off"></label>
+              <label>נכון לתאריך<input id="an-date" type="date"></label>
+              <button type="submit" id="an-go">ניתוח</button>
+            </form>
+            <p id="an-error" class="error"></p>
+            <div id="an-running" class="hidden">
+              <h4 id="an-running-title"></h4>
+              <ul id="an-stages" class="stages"></ul>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>מפתח API של Anthropic</h3>
+            <p id="an-key-status" class="small"></p>
+            <form id="an-key-form" class="form-grid">
+              <label>מפתח<input id="an-key" type="password" autocomplete="off" placeholder="sk-ant-..." dir="ltr" required></label>
+              <button type="submit">שמירה</button>
+            </form>
+            <button id="an-key-delete" class="link hidden">מחיקת המפתח</button>
+            <p class="muted small">יוצרים מפתח ב-console.anthropic.com. הוא נשמר מוצפן בכספת של Addie, וכל ניתוח מחויב בחשבון ה-API שלך.</p>
+            <p class="muted small"><b>פרטיות:</b> לניתוח נשלחים רק סימול המניה והתאריך (ל-Anthropic) ונתוני שוק ציבוריים (מ-Yahoo Finance). התנועות, התקציב והיעדים שלך לא נשלחים לשום מקום.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>ניתוחים קודמים</h3>
+          <table class="an-table">
+            <thead><tr><th>מניה</th><th>נכון לתאריך</th><th>המלצה</th><th>מצב</th><th></th></tr></thead>
+            <tbody id="an-body"></tbody>
+          </table>
+          <p id="an-empty" class="muted hidden">עוד לא בוצעו ניתוחים.</p>
+        </div>
+
+        <div id="an-detail" class="card hidden"></div>
+        <p class="muted small">TradingAgents הוא כלי מחקר ניסיוני. התוצאות שלו אינן ייעוץ השקעות, ויכולות להיות שגויות או מבוססות על נתונים חלקיים.</p>
       </div>
 
       <!-- Import -->
