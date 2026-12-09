@@ -21,7 +21,9 @@ class SessionManager:
             self._failed_attempts = 0
             return self._token
 
-    def check(self, token: str | None) -> bool:
+    def check(self, token: str | None, touch: bool = True) -> bool:
+        """Validate the token. touch=False is for background polling, which must
+        not count as activity (otherwise an open tab would never auto-lock)."""
         with self._lock:
             if self._token is None or not token:
                 return False
@@ -30,7 +32,8 @@ class SessionManager:
                 return False
             if not hmac.compare_digest(self._token, token):
                 return False
-            self._last_seen = time.monotonic()
+            if touch:
+                self._last_seen = time.monotonic()
             return True
 
     def lock(self) -> None:
