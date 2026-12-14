@@ -64,6 +64,21 @@ CREATE TABLE IF NOT EXISTS savings_goals (
     target_date          TEXT,
     created_at           TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stock_analyses (
+    id          INTEGER PRIMARY KEY,
+    ticker      TEXT NOT NULL,
+    trade_date  TEXT NOT NULL,                 -- YYYY-MM-DD
+    status      TEXT NOT NULL CHECK (status IN ('running','done','error')),
+    rating      TEXT,                          -- BUY / OVERWEIGHT / HOLD / UNDERWEIGHT / SELL
+    reports     TEXT,                          -- JSON
+    error       TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT
+);
 """
 
 DEFAULT_CATEGORIES = [

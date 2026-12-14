@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, store
+from . import analysis, config, store
 from .db import Database, WrongPasswordError
 from .importers import file_importer
 from .security import SessionManager
@@ -67,13 +67,23 @@ class ContributionIn(BaseModel):
     amount: float = Field(gt=-1_000_000_000, le=1_000_000_000)
 
 
+class ApiKeyIn(BaseModel):
+    api_key: str = Field(min_length=20, max_length=300, pattern=r"^sk-ant-[A-Za-z0-9_\-]+$")
+
+
+class AnalysisIn(BaseModel):
+    ticker: str = Field(min_length=1, max_length=15)
+    trade_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
 def to_agorot(shekels: float) -> int:
     return round(shekels * 100)
 
 
-def create_app(db_path=None, salt_path=None, auto_lock_minutes=None) -> FastAPI:
+def create_app(db_path=None, salt_path=None, auto_lock_minutes=None, analysis_runner=None) -> FastAPI:
     db = Database(db_path or config.DB_PATH, salt_path or config.SALT_PATH)
     sessions = SessionManager(db, 60 * (auto_lock_minutes or config.AUTO_LOCK_MINUTES))
+    runner = analysis_runner or analysis.AnalysisRunner()
 
     app = FastAPI(title="Addie", docs_url=None, redoc_url=None, openapi_url=None)
     # Blocks DNS-rebinding: a malicious site cannot reach the API through another hostname.
@@ -101,6 +111,12 @@ def create_app(db_path=None, salt_path=None, auto_lock_minutes=None) -> FastAPI:
 
     def auth(x_session: str | None = Header(default=None)):
         if not sessions.check(x_session) or not db.is_open:
+            raise HTTPException(401, "locked")
+        return db
+
+    def auth_passive(x_session: str | None = Header(default=None)):
+        """For background polling: does not count as activity for auto-lock."""
+        if not sessions.check(x_session, touch=False) or not db.is_open:
             raise HTTPException(401, "locked")
         return db
 
@@ -329,6 +345,76 @@ def create_app(db_path=None, salt_path=None, auto_lock_minutes=None) -> FastAPI:
             raise HTTPException(400, str(exc))
         result = store.save_transactions(db, account_id, txs)
         return {**result, "skipped_rows": skipped}
+
+    # ---------- stock analysis (TradingAgents) ----------
+    # Only the ticker, date and API key go into a run; no personal data.
+
+    def _analysis_status(db):
+        runner.flush(db)
+        key, source = analysis.get_api_key(db)
+        return {"available": runner.available, "has_key": bool(key), "key_source": source,
+                "key_hint": f"…{key[-4:]}" if key else None, "running": runner.current(),
+                "models": {"deep": config.ANALYSIS_DEEP_MODEL, "quick": config.ANALYSIS_QUICK_MODEL}}
+
+    @app.get("/api/analysis/status")
+    def analysis_status(db=Depends(auth)):
+        return _analysis_status(db)
+
+    @app.get("/api/analysis/progress")
+    def analysis_progress(db=Depends(auth_passive)):
+        return _analysis_status(db)
+
+    @app.put("/api/analysis/key")
+    def set_analysis_key(body: ApiKeyIn, db=Depends(auth)):
+        db.execute("INSERT INTO app_settings(key, value) VALUES (?, ?)"
+                   " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                   (analysis.KEY_SETTING, body.api_key))
+        return {"ok": True}
+
+    @app.delete("/api/analysis/key")
+    def delete_analysis_key(db=Depends(auth)):
+        db.execute("DELETE FROM app_settings WHERE key = ?", (analysis.KEY_SETTING,))
+        return {"ok": True}
+
+    @app.post("/api/analysis")
+    def start_analysis(body: AnalysisIn, db=Depends(auth)):
+        if not runner.available:
+            raise HTTPException(503, "TradingAgents לא מותקן. הריצי: pip install -r requirements-analysis.txt")
+        try:
+            ticker = analysis.normalize_ticker(body.ticker)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        trade_date = body.trade_date or analysis.default_trade_date()
+        if trade_date > analysis.default_trade_date():
+            raise HTTPException(400, "אי אפשר לנתח תאריך עתידי")
+        key, _ = analysis.get_api_key(db)
+        if not key:
+            raise HTTPException(400, "קודם צריך לשמור מפתח API של Anthropic")
+        try:
+            return {"id": runner.start(db, ticker, trade_date, key)}
+        except RuntimeError:
+            raise HTTPException(409, "כבר רץ ניתוח. אפשר להתחיל חדש כשהוא יסתיים.")
+
+    @app.get("/api/analysis")
+    def list_analyses(db=Depends(auth)):
+        runner.flush(db)
+        return db.query("SELECT id, ticker, trade_date, status, rating, error, created_at, finished_at"
+                        " FROM stock_analyses ORDER BY id DESC LIMIT 200")
+
+    @app.get("/api/analysis/{analysis_id}")
+    def get_analysis(analysis_id: int, db=Depends(auth)):
+        row = db.one("SELECT * FROM stock_analyses WHERE id = ?", (analysis_id,))
+        if not row:
+            raise HTTPException(404, "not found")
+        row["reports"] = json.loads(row["reports"]) if row["reports"] else None
+        return row
+
+    @app.delete("/api/analysis/{analysis_id}")
+    def delete_analysis(analysis_id: int, db=Depends(auth)):
+        if (runner.current() or {}).get("id") == analysis_id:
+            raise HTTPException(409, "אי אפשר למחוק ניתוח שעדיין רץ")
+        db.execute("DELETE FROM stock_analyses WHERE id = ?", (analysis_id,))
+        return {"ok": True}
 
     # ---------- UI ----------
 

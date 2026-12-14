@@ -1,0 +1,4 @@
+# Optional: stock analysis tab (TradingAgents v0.2.3, pinned to the release commit).
+# Install with:  pip install -r requirements-analysis.txt
+-r requirements.txt
+tradingagents @ https://github.com/TauricResearch/TradingAgents/archive/4641c03340c70e0e75e74234c998325164c72b36.zip
